@@ -1,0 +1,37 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    datacenter: homelab
+
+scrape_configs:
+
+  # Host system metrics (node-exporter runs with network_mode:host → port 9100)
+  - job_name: node
+    static_configs:
+      - targets: ['host.docker.internal:9100']
+        labels:
+          instance: homelab-host
+          role: host
+
+  # Docker container metrics
+  - job_name: cadvisor
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels:
+          instance: homelab-host
+          role: containers
+
+  # vmagent self-monitoring
+  - job_name: vmagent
+    static_configs:
+      - targets: ['localhost:8429']
+        labels:
+          instance: homelab-host
+
+  # VictoriaMetrics self-monitoring
+  - job_name: victoriametrics
+    static_configs:
+      - targets: ['victoriametrics:8428']
+        labels:
+          instance: homelab-host

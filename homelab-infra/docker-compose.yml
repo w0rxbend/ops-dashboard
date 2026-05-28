@@ -1,0 +1,150 @@
+name: homelab-infra
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Networking
+#   • "monitoring" bridge: all services that talk to each other.
+#   • node-exporter and beszel-agent use host networking so they see the real
+#     host interfaces and PIDs. vmagent reaches node-exporter via
+#     host.docker.internal (mapped by extra_hosts below).
+# ─────────────────────────────────────────────────────────────────────────────
+networks:
+  monitoring:
+    driver: bridge
+
+volumes:
+  vmagent-data:
+  victoria-metrics-data:
+  grafana-data:
+  gatus-data:
+  beszel-data:
+
+services:
+
+  # ── System metrics exporter ──────────────────────────────────────────────
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: node-exporter
+    restart: unless-stopped
+    network_mode: host   # exposes :9100 on the host; sees real net interfaces
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+
+  # ── Docker / container metrics exporter ─────────────────────────────────
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: cadvisor
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    networks: [monitoring]
+    ports:
+      - "${CADVISOR_PORT:-8080}:8080"
+
+  # ── Metrics scraper → VictoriaMetrics ───────────────────────────────────
+  vmagent:
+    image: victoriametrics/vmagent:v1.103.0
+    container_name: vmagent
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # reach node-exporter on host :9100
+    volumes:
+      - ./config/vmagent:/etc/vmagent:ro
+      - vmagent-data:/vmagentdata
+    command:
+      - --promscrape.config=/etc/vmagent/scrape.yml
+      - --remoteWrite.url=http://victoriametrics:8428/api/v1/write
+      - --httpListenAddr=:8429
+    networks: [monitoring]
+    ports:
+      - "${VMAGENT_PORT:-8429}:8429"
+    depends_on:
+      - cadvisor
+      - victoriametrics
+
+  # ── Time-series database ─────────────────────────────────────────────────
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.103.0
+    container_name: victoriametrics
+    restart: unless-stopped
+    volumes:
+      - victoria-metrics-data:/storage
+    command:
+      - --storageDataPath=/storage
+      - --retentionPeriod=${VM_RETENTION:-3m}
+      - --httpListenAddr=:8428
+    networks: [monitoring]
+    ports:
+      - "${VM_PORT:-8428}:8428"
+
+  # ── Dashboards ────────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    restart: unless-stopped
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    networks: [monitoring]
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - victoriametrics
+
+  # ── Uptime / endpoint monitoring ─────────────────────────────────────────
+  gatus:
+    image: twinproduction/gatus:v5.12.1
+    container_name: gatus
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config/gatus:/config:ro
+      - gatus-data:/data
+    networks: [monitoring]
+    ports:
+      - "${GATUS_PORT:-8081}:8080"
+
+  # ── Lightweight server monitoring hub ────────────────────────────────────
+  beszel-hub:
+    image: henrygd/beszel:0.9.3
+    container_name: beszel-hub
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - beszel-data:/beszel_data
+    networks: [monitoring]
+    ports:
+      - "${BESZEL_PORT:-8090}:8090"
+
+  # ── Beszel agent (monitors the local host) ────────────────────────────────
+  # Get BESZEL_KEY from the Beszel hub UI: Systems → Add System → copy the key.
+  beszel-agent:
+    image: henrygd/beszel-agent:0.9.3
+    container_name: beszel-agent
+    restart: unless-stopped
+    network_mode: host   # exposes :45876 on host; beszel-hub connects to it
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      LISTEN: ":45876"
+      KEY: "${BESZEL_KEY:?Set BESZEL_KEY from the Beszel hub UI after first boot}"

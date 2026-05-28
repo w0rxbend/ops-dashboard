@@ -1,0 +1,6 @@
+packages:
+  - 'homelab-ui'
+  - 'homelab-backend'
+  - 'homelab-infra'
+allowBuilds:
+  esbuild: true
